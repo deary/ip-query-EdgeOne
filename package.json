@@ -2,7 +2,9 @@
 	"name": "ip-query-worker",
 	"version": "0.0.0",
 	"private": true,
+	"type": "module",
 	"scripts": {
+		"build": "echo no-op (EdgeOne: no build step, served by cloud-functions)",
 		"deploy": "wrangler deploy",
 		"dev": "wrangler dev",
 		"start": "wrangler dev",
