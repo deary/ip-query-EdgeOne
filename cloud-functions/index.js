@@ -1,12 +1,21 @@
 // 根路径入口：EdgeOne 把 cloud-functions/index.js 映射到 https://<domain>/
 //
-// 注意：这里必须是**本文件内声明**的 handler。之前用 `export { default } from './_adapter.js'`
-// 做转出，EdgeOne 的入口识别没能把它当作函数入口，结果是整个项目零路由、全站 404。
-// 所以这份适配代码在两个入口文件里各写一份，不做 re-export。
+// 注意：handler 必须在本文件内声明。用 `export { default } from './_adapter.js'` 这类转出，
+// EdgeOne 的入口识别不认，实测会导致整个项目零路由、全站 404。
 import worker from './_worker.js';
 
 export default async function onRequest(context) {
   const req = context.request;
+  const url = new URL(req.url);
+
+  // 只读诊断：确认真实下发字段（部署后 `curl 'https://<domain>/?__diag=1'` 即可看到）
+  if (url.searchParams.get('__diag') === '1') {
+    return new Response(
+      JSON.stringify({ clientIp: context.clientIp, geo: context.geo, keys: Object.keys(context) }, null, 2),
+      { headers: { 'content-type': 'application/json; charset=utf-8' } },
+    );
+  }
+
   const headers = new Headers(req.headers);
 
   if (!headers.has('cf-connecting-ip')) {
@@ -28,9 +37,11 @@ export default async function onRequest(context) {
   const geo = context.geo || {};
   Object.defineProperty(adapted, 'cf', {
     value: {
-      country: geo.countryCodeAlpha2 || geo.country || undefined,
+      country: geo.countryCodeAlpha2 || geo.countryCode || geo.country || undefined,
       city: geo.city || undefined,
-      asOrganization: geo.asnOrganization || geo.organization || undefined,
+      // EdgeOne 的 geo 不一定带 ASN 组织字段，这里把常见的几种命名都兜住
+      asOrganization:
+        geo.asnOrganization || geo.organization || geo.isp || geo.asnName || geo.asnOrg || undefined,
     },
     configurable: true,
   });
