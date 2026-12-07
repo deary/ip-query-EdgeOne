@@ -1,4 +1,4 @@
-name = "ip-query-worker"
+name = "ip-query-edgeone"
 main = "src/_worker.js"
 compatibility_date = "2025-09-06"
 

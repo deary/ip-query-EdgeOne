@@ -3934,7 +3934,7 @@ function renderHtml(initData) {
                 <div className="footer-shell surface-strong mt-12 px-5 py-5 flex flex-col md:flex-row items-center justify-between text-sm text-slate-500 dark:text-slate-400 gap-4 rounded-3xl">
                     <div className="flex items-center gap-2">
                         <Globe className="w-4 h-4" />
-                        <span>基于 Cloudflare & React 构建</span>
+                        <span>基于 EdgeOne & 边缘函数部署</span>
                     </div>
                     <div>数据源包括 ipwho.is, ipapi.is, ip-api.com 等。</div>
                 </div>

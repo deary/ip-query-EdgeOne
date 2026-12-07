@@ -1,5 +1,5 @@
 {
-	"name": "ip-query-worker",
+	"name": "ip-query-edgeone",
 	"version": "0.0.0",
 	"private": true,
 	"type": "module",
