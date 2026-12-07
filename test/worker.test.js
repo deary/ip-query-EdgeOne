@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runInNewContext } from 'node:vm';
 
+import edgeOneApi from '../cloud-functions/api/ipapi.js';
+import edgeOneFallback from '../cloud-functions/[[default]].js';
+import edgeOneRoot from '../cloud-functions/index.js';
 import worker, {
   deriveWebRTCStatus,
   normalizeCountryCode,
@@ -149,6 +152,56 @@ describe('worker API hardening', () => {
         headers: { Accept: 'application/json' },
       })
     );
+  });
+});
+
+describe('EdgeOne request metadata', () => {
+  it('injects EdgeOne client IP, country, and city into the homepage', async () => {
+    const request = new Request('https://example.com/');
+    Object.defineProperty(request, 'eo', {
+      value: {
+        clientIp: '203.0.113.9',
+        geo: { countryCodeAlpha2: 'DE', cityName: 'Berlin' },
+      },
+    });
+
+    const html = await (await edgeOneRoot({ request, env: {} })).text();
+
+    expect(html).toContain('window.CF_DATA = {"ip":"203.0.113.9","country":"DE","city":"Berlin","isp":"Unknown ISP"};');
+  });
+
+  it('uses EdgeOne ISP metadata when it is available', async () => {
+    const request = new Request('https://example.com/');
+    Object.defineProperty(request, 'eo', {
+      value: {
+        clientIp: '203.0.113.9',
+        geo: { countryCodeAlpha2: 'DE', cityName: 'Berlin', asOrganization: 'Example Network' },
+      },
+    });
+
+    const html = await (await edgeOneRoot({ request, env: {} })).text();
+
+    expect(html).toContain('"isp":"Example Network"');
+  });
+
+  it('routes API requests through the EdgeOne onRequest handler', async () => {
+    const response = await edgeOneApi({
+      request: new Request('https://example.com/api/ipapi?q=-'),
+      env: {},
+    });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: '无效的 IP 地址或域名格式' });
+  });
+
+  it('routes favicon requests through the EdgeOne fallback handler', async () => {
+    const response = await edgeOneFallback({
+      request: new Request('https://example.com/favicon.png'),
+      env: {},
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('image/png');
   });
 });
 
@@ -610,8 +663,8 @@ describe('helper logic', () => {
 
   it('derives neutral WebRTC statuses', () => {
     expect(deriveWebRTCStatus({ supported: true, ip: '1.1.1.1', error: null })).toEqual({
-      status: 'safe',
-      text: '已检测',
+      status: 'detected',
+      text: '已检测到',
     });
     expect(deriveWebRTCStatus({ supported: false, ip: '-', error: '浏览器不支持 WebRTC' })).toEqual({
       status: 'unsupported',
@@ -717,5 +770,29 @@ describe('rendered client script', () => {
     expect(html).not.toContain('timeout: 6000');
     expect(html).not.toContain('疑似泄漏');
     expect(html).not.toContain('一致性比对');
+  });
+
+  it('labels resource timings accurately and explains WebRTC results without implying safety', async () => {
+    const response = await runRequest(new Request('https://example.com/'));
+    const html = await response.text();
+
+    expect(html).toContain('网页资源加载时间（非 Ping）');
+    expect(html).toContain('这不是 ICMP Ping，也不代表纯网络 RTT');
+    expect(html).toContain('地址与出口卡片不同，也可能由 VPN、代理、NAT 或 IPv4/IPv6 路径差异造成');
+    expect(html).toContain("return { status: 'detected', text: '已检测到' };");
+    expect(html).toContain("detected: { badge: 'border border-sky-200/70 bg-sky-50/90 text-sky-700 dark:border-sky-900/40 dark:bg-sky-950/30 dark:text-sky-300' }");
+  });
+
+  it('provides distinct IPv6 failure guidance and a matching-IP ISP fallback', async () => {
+    const response = await runRequest(new Request('https://example.com/'));
+    const html = await response.text();
+
+    expect(html).toContain('探测源有响应，但返回的是 IPv4 地址；未发现可用 IPv6 出口');
+    expect(html).toContain('IPv6 探测源返回 HTTP 错误');
+    expect(html).toContain('暂时无法判断当前网络是否支持 IPv6');
+    expect(html).toContain('无法连接 IPv6 探测源：可能是当前网络未启用 IPv6，也可能是探测源故障或请求被拦截');
+    expect(html).toContain("row.id !== 'current' && isSameIpAddress(row.ip, current.ip) && isUsableIsp(row.isp)");
+    expect(html).toContain('html.dark .connectivity-icon--theme-aware');
+    expect(html).toContain("['github', 'xcom'].includes(item.id)");
   });
 });

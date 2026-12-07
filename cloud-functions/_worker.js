@@ -112,7 +112,7 @@ function deriveWebRTCStatus(provider) {
   const detectedIp = normalizeTextValue(provider?.ip);
 
   if (!provider?.supported) return { status: 'unsupported', text: '不支持' };
-  if (isValidIpAddress(detectedIp)) return { status: 'safe', text: '已检测' };
+  if (isValidIpAddress(detectedIp)) return { status: 'detected', text: '已检测到' };
   if (provider?.error) return { status: 'unknown', text: '未检出' };
   return { status: 'unknown', text: '无结果' };
 }
@@ -766,6 +766,37 @@ function mergeDetail(base, extra) {
   return base;
 }
 
+// 保留地址 / 私有网段判定：上游数据源对这些地址仍会返回公司、ISP 和评分，必须抑制。
+function isReservedOrPrivateIp(input) {
+  const ip = String(input || '').trim().toLowerCase();
+  if (!ip) return false;
+
+  if (isValidIPv4Address(ip)) {
+    const [a, b] = ip.split('.').map(Number);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 192 && b === 0) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    if (a === 198 && b === 51) return true;
+    if (a === 203 && b === 0) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+
+  if (isValidIPv6Address(ip)) {
+    if (ip === '::' || ip === '::1') return true;
+    if (/^f[cd][0-9a-f]{2}:/.test(ip)) return true;
+    if (/^fe[89ab][0-9a-f]:/.test(ip)) return true;
+    if (/^2001:db8:/.test(ip)) return true;
+    return false;
+  }
+
+  return false;
+}
+
 function finalizeDetail(detail) {
   if (!detail) return detail;
 
@@ -775,6 +806,33 @@ function finalizeDetail(detail) {
   if (!detail.asn.country && countryCode) detail.asn.country = countryCode;
   if (!detail.company.isp && detail.company.name) detail.company.isp = detail.company.name;
   if (!detail.company.name && detail.asn.org) detail.company.name = detail.asn.org;
+
+  // 保留地址 / 私有网段：数据源常照抄 IANA 记录、甚至给出高分（实测 ?q=::1 曾返回
+  // "Netvigator Home Broadband，trust_score 93"）。这类地址没有公网归属，统一清空
+  // 公司、ASN 名称、地理与评分，只保留 network/route 说明和 is_bogon 标记。
+  if (detail.is_bogon === true || isReservedOrPrivateIp(detail.ip)) {
+    const network = detail.company?.network || detail.asn?.route || '';
+    const route = detail.asn?.route || '';
+
+    detail.is_bogon = true;
+    detail.rir = '';
+    detail.trust_score = null;
+    detail.company = { name: '', isp: '', domain: '', type: '', network, abuser_score: '' };
+    detail.asn = { asn: '', name: '', org: '', route, type: '', country: '', abuser_score: '' };
+    detail.location = {
+      country: '',
+      country_code: '',
+      is_eu_member: false,
+      state: '',
+      city: '',
+      zip: '',
+      latitude: detail.location?.latitude,
+      longitude: detail.location?.longitude,
+      timezone: '',
+      local_time: '',
+    };
+    detail.note = '保留地址或私有网段，无公网归属信息';
+  }
 
   return detail;
 }
@@ -987,12 +1045,14 @@ export default {
 
     // 获取 Cloudflare 识别的访问者信息
     const cf = request.cf || {};
-    const clientIp = request.headers.get("cf-connecting-ip") ||
+    const edgeGeo = request.eo?.geo || {};
+    const clientIp = request.eo?.clientIp ||
+      request.headers.get("cf-connecting-ip") ||
       request.headers.get("x-forwarded-for") ||
       "未知";
-    const country = cf.country || "XX";
-    const city = cf.city || "Unknown City";
-    const isp = cf.asOrganization || "Unknown ISP";
+    const country = cf.country || edgeGeo.countryCodeAlpha2 || "XX";
+    const city = cf.city || edgeGeo.cityName || "Unknown City";
+    const isp = cf.asOrganization || edgeGeo.asOrganization || edgeGeo.isp || request.eo?.asOrganization || request.eo?.isp || "Unknown ISP";
 
     // 将这些数据注入到 HTML 中
     const initData = {
@@ -1412,6 +1472,9 @@ function renderHtml(initData) {
         border-radius: 3px;
         object-fit: contain;
         flex: 0 0 auto;
+      }
+      html.dark .connectivity-icon--theme-aware {
+        filter: invert(1);
       }
       .connectivity-main {
         min-width: 0;
@@ -2703,6 +2766,12 @@ function renderHtml(initData) {
             return;
           }
 
+          // 保留地址没有公网归属，评分一律留空，也不再用浏览器直连回填。
+          if (data.is_bogon === true) {
+            setClientTrustScore(null);
+            return;
+          }
+
           const serverScore = data.trust_score;
           if (typeof serverScore === 'number' && Number.isFinite(serverScore) && serverScore >= 0 && serverScore <= 100) {
             setClientTrustScore(null);
@@ -3104,8 +3173,8 @@ function renderHtml(initData) {
         const sampleCount = Math.min(item.sampleIndex || 0, CONNECTIVITY_SAMPLE_COUNT);
 
         return (
-          <div className="connectivity-card" title={item.name + ' ' + sampleCount + '/' + CONNECTIVITY_SAMPLE_COUNT + ' ' + display.label}>
-            <img src={item.icon} alt={item.name} className="connectivity-icon" />
+          <div className="connectivity-card" title={item.name + ' 网页资源加载 ' + sampleCount + '/' + CONNECTIVITY_SAMPLE_COUNT + ' ' + display.label}>
+            <img src={item.icon} alt={item.name} className={'connectivity-icon' + (['github', 'xcom'].includes(item.id) ? ' connectivity-icon--theme-aware' : '')} />
             <div className="connectivity-main">
               <span className="connectivity-name">
                 {item.name}
@@ -3209,6 +3278,12 @@ function renderHtml(initData) {
         return (
           <section className={'connectivity-section ' + className} style={style}>
             <div className="connectivity-panel">
+              <div className="mb-3">
+                <h2 className="text-sm font-semibold text-slate-700 dark:text-slate-200">网页资源加载时间（非 Ping）</h2>
+                <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                  测量浏览器加载各站点小型资源的耗时，包含连接与响应时间；这不是 ICMP Ping，也不代表纯网络 RTT。
+                </p>
+              </div>
               <div className="connectivity-grid">
                 {items.map((item) => (
                   <ConnectivityCard key={item.id} item={item} />
@@ -3222,7 +3297,7 @@ function renderHtml(initData) {
       // --- 泄漏检测卡片组件 ---
       const LeakDetectionCard = ({ icon: Icon, title, subtitle = '', isLoading, status, statusText, showStatus = true, tone, bodyClassName = '', children }) => {
         const statusConfig = {
-          safe: { badge: 'border border-emerald-200/70 bg-emerald-50/90 text-emerald-700 dark:border-emerald-900/40 dark:bg-emerald-950/30 dark:text-emerald-300' },
+          detected: { badge: 'border border-sky-200/70 bg-sky-50/90 text-sky-700 dark:border-sky-900/40 dark:bg-sky-950/30 dark:text-sky-300' },
           leak: { badge: 'border border-rose-200/70 bg-rose-50/90 text-rose-700 dark:border-rose-900/40 dark:bg-rose-950/30 dark:text-rose-300' },
           unknown: { badge: 'border border-slate-200/70 bg-slate-100/90 text-slate-600 dark:border-slate-700 dark:bg-slate-800/90 dark:text-slate-300' },
           unsupported: { badge: 'border border-amber-200/70 bg-amber-50/90 text-amber-700 dark:border-amber-900/40 dark:bg-amber-950/30 dark:text-amber-300' },
@@ -3387,8 +3462,8 @@ function renderHtml(initData) {
                   <Shield className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
                   WebRTC IP检测
                 </h2>
-                <p className="text-slate-500 dark:text-slate-400 text-sm">
-                  基于不同 STUN 节点检测公网出口 IP 与区域信息
+                <p className="text-slate-500 dark:text-slate-400 text-sm leading-relaxed">
+                  STUN 节点报告浏览器可见的公网地址，不会自动判断是否泄漏。地址与出口卡片不同，也可能由 VPN、代理、NAT 或 IPv4/IPv6 路径差异造成，并不必然代表隐私泄漏。
                 </p>
               </div>
               <div className="flex justify-center md:justify-end">
@@ -3535,6 +3610,8 @@ function renderHtml(initData) {
       const resolveEgressIp = async (version) => {
         const sources = version === 6 ? IPV6_ECHO_SOURCES : IPV4_ECHO_SOURCES;
         let sawCandidate = false;
+        let sawWrongFamilyAddress = false;
+        const failedSources = [];
 
         for (const source of sources) {
           try {
@@ -3542,7 +3619,10 @@ function renderHtml(initData) {
             if (!candidate) continue;
             sawCandidate = true;
             const matchesVersion = version === 6 ? isValidIPv6Address(candidate) : isValidIPv4Address(candidate);
-            if (!matchesVersion) continue;
+            if (!matchesVersion) {
+              if (isValidIpAddress(candidate)) sawWrongFamilyAddress = true;
+              continue;
+            }
             const geo = await fetchGeoByIp(candidate);
             return buildSourceSuccessResult({
               ip: candidate,
@@ -3551,11 +3631,29 @@ function renderHtml(initData) {
               countryName: geo.countryName,
             });
           } catch (e) {
+            failedSources.push(source.name + ': ' + (e?.message || '请求失败'));
             // 继续尝试下一个数据源
           }
         }
 
-        return createSourceErrorResult(sawCandidate ? \`未检测到 IPv\${version} 出口\` : '加载失败');
+        if (version === 6) {
+          if (sawWrongFamilyAddress) {
+            return createSourceErrorResult('探测源有响应，但返回的是 IPv4 地址；未发现可用 IPv6 出口，你的网络可能尚未启用 IPv6。');
+          }
+
+          const httpFailures = failedSources.filter((failure) => /\bHTTP [45]\d{2}\b/.test(failure));
+          if (httpFailures.length > 0) {
+            return createSourceErrorResult('IPv6 探测源返回 HTTP 错误（' + httpFailures.join('；') + '）。这不能证明本机没有 IPv6，请稍后重试。');
+          }
+
+          if (sawCandidate) {
+            return createSourceErrorResult('IPv6 探测源返回了无效地址，暂时无法判断当前网络是否支持 IPv6。');
+          }
+
+          return createSourceErrorResult('无法连接 IPv6 探测源：可能是当前网络未启用 IPv6，也可能是探测源故障或请求被拦截；请尝试其他 IPv6 服务，或稍后重试。');
+        }
+
+        return createSourceErrorResult(sawCandidate ? '未检测到 IPv' + version + ' 出口' : '加载失败');
       };
 
       // --- 数据服务层 (客户端直接请求) ---
@@ -3737,7 +3835,20 @@ function renderHtml(initData) {
         const handleCloseModal = useCallback(() => setModalOpen(false), []);
 
         const updateRow = useCallback((id, data) => {
-          setRows((prev) => prev.map((row) => (row.id === id ? { ...row, ...data, isLoading: false } : row)));
+          const isUsableIsp = (value) => {
+            const normalized = normalizeTextValue(value);
+            return Boolean(normalized) && normalized.toLowerCase() !== 'unknown isp' && !['-', '...', '未知', '未知运营商'].includes(normalized);
+          };
+
+          setRows((prev) => {
+            const next = prev.map((row) => (row.id === id ? { ...row, ...data, isLoading: false } : { ...row }));
+            const current = next.find((row) => row.id === 'current');
+            if (current && !isUsableIsp(current.isp) && isValidIpAddress(current.ip)) {
+              const matchingSource = next.find((row) => row.id !== 'current' && isSameIpAddress(row.ip, current.ip) && isUsableIsp(row.isp));
+              if (matchingSource) current.isp = matchingSource.isp;
+            }
+            return next;
+          });
         }, []);
 
         const loadData = useCallback(() => {

@@ -1,5 +1,5 @@
 {
-	"buildCommand": "echo no-build-needed",
+	"buildCommand": "node scripts/build-edgeone.mjs",
 	"installCommand": "npm install",
 	"nodeVersion": "22.21.1",
 	"cloudFunctions": {
