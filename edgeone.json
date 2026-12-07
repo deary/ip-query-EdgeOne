@@ -1,0 +1,10 @@
+{
+	"buildCommand": "echo no-build-needed",
+	"installCommand": "npm install",
+	"nodeVersion": "22.21.1",
+	"cloudFunctions": {
+		"nodejs": {
+			"maxDuration": 60
+		}
+	}
+}

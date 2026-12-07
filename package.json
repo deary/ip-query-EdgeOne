@@ -4,15 +4,10 @@
 	"private": true,
 	"type": "module",
 	"scripts": {
-		"build": "echo no-op (EdgeOne: no build step, served by cloud-functions)",
-		"deploy": "wrangler deploy",
-		"dev": "wrangler dev",
-		"start": "wrangler dev",
+		"build": "echo no-build-needed (served by cloud-functions/[[default]].js)",
 		"test": "vitest"
 	},
 	"devDependencies": {
-		"@cloudflare/vitest-pool-workers": "^0.8.19",
-		"vitest": "~3.2.0",
-		"wrangler": "^4.42.2"
+		"vitest": "~3.2.0"
 	}
 }

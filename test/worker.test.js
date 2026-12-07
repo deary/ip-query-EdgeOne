@@ -7,7 +7,7 @@ import worker, {
   parseTraceResponse,
   resetRuntimeCaches,
   validateQueryTarget,
-} from '../src/_worker.js';
+} from '../cloud-functions/_worker.js';
 
 async function runRequest(request) {
   return worker.fetch(request, {}, {});

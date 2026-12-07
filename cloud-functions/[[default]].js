@@ -9,7 +9,7 @@
 //   - cf-connecting-ip 请求头（EdgeOne 用 context.clientIp）
 //   - request.cf 的 country / city / asOrganization（EdgeOne 用 context.geo）
 // worker 内部对这两项都有降级默认值，取不到也只是显示 "XX" / "Unknown City"。
-import worker from '../src/_worker.js';
+import worker from './_worker.js';
 
 export default async function onRequest(context) {
   const req = context.request;
